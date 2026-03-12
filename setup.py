@@ -1,6 +1,12 @@
+import sysconfig
 from setuptools import setup, find_packages
 from setuptools_rust import Binding, RustBin, RustExtension, Strip
 from wheel.bdist_wheel import bdist_wheel
+
+# Free-threaded (Py_GIL_DISABLED) builds are incompatible with the limited API,
+# so we build a version-specific wheel there. PyO3 0.23+ auto-detects the
+# free-threaded interpreter and ignores the abi3 Cargo features accordingly.
+IS_FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
 # https://github.com/joerick/python-abi3-package-sample/blob/main/setup.py
@@ -21,12 +27,12 @@ setup(
         RustExtension(
             "perpetuo._perpetuo",
             binding=Binding.PyO3,
-            py_limited_api=True,
+            py_limited_api=not IS_FREE_THREADED,
             # strip=Strip.Debug
         ),
         RustBin("perpetuo", strip=Strip.Debug),
     ],
-    cmdclass={"bdist_wheel": bdist_wheel_abi3},
+    cmdclass={} if IS_FREE_THREADED else {"bdist_wheel": bdist_wheel_abi3},
     package_dir={"": "python"},
     packages=find_packages(where="python"),
     package_data={"perpetuo": ["py.typed", "__init__.pyi"]},

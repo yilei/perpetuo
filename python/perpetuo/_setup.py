@@ -68,18 +68,38 @@ def instrument_gil() -> None:
     global GIL_STALLTRACKER
     if GIL_STALLTRACKER is not None:
         return
-    if hasattr(sys, "_set_stall_counter"):
-        GIL_STALLTRACKER = StallTracker("GIL", "gil")
-        # Conceptually, sys._set_stall_counter holds a reference to this object, so we
-        # do an intentionally unbalanced incref here. In particular, this avoids the
-        # StallTracker getting GC'ed when the interpreter shuts down and clears all
-        # module globals, while it's actually still in use.
-        GIL_STALLTRACKER._leak()
-        sys._set_stall_counter(GIL_STALLTRACKER.counter_address())
-    else:
+    if not hasattr(sys, "_set_stall_counter"):
         raise RuntimeError(
             "This Python was not built with the perpetuo GIL instrumentation patch"
         )
+    GIL_STALLTRACKER = StallTracker("GIL", "gil")
+    # Conceptually, sys._set_stall_counter holds a reference to this object, so we
+    # do an intentionally unbalanced incref here. In particular, this avoids the
+    # StallTracker getting GC'ed when the interpreter shuts down and clears all
+    # module globals, while it's actually still in use.
+    GIL_STALLTRACKER._leak()
+    # On free-threaded builds, _PyEval_EnableGILTransient may stop-the-world
+    # at any bytecode boundary. If that lands between _set_stall_counter() and
+    # our parity fix-up below, take_gil's +1 fires on the already-registered
+    # counter. To make the sequence race-free against that:
+    #   1. Register at *even* (go_idle first: 1->2). While the GIL is disabled
+    #      only +2 bumps happen, so even stays even. If a stop-the-world races
+    #      us *before* registration, take_gil's +1 is a no-op (counter not yet
+    #      registered); if it races *after*, the +1 correctly flips us to odd.
+    #   2. After registration, correct to odd only if the GIL is enabled. At
+    #      that point we hold it (we're running Python code), so no further
+    #      stop-the-world can preempt the correction.
+    #   3. On pre-3.13 builds (_is_gil_enabled doesn't exist) the GIL is
+    #      always enabled, so we always correct to odd.
+    # Net effect: on regular and FT+enabled builds, counter ends up odd. On
+    # FT+disabled, counter ends up even and will flip to odd automatically via
+    # take_gil when/if the GIL is later enabled; the 3.14+ patch hooks
+    # _PyEval_DisableGIL to flip it back to even on the way out again.
+    GIL_STALLTRACKER.go_idle()
+    sys._set_stall_counter(GIL_STALLTRACKER.counter_address())
+    if not hasattr(sys, "_is_gil_enabled") or sys._is_gil_enabled():
+        if not GIL_STALLTRACKER.is_active():
+            GIL_STALLTRACKER.go_active()
 
 
 def instrument_trio() -> None:
